@@ -1,0 +1,167 @@
+import 'dart:async';
+
+import 'package:concierge_demo_app/mobi_bridge.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('Mobi main frame', () {
+    final configured = Uri.parse('https://example.com:8443/old?authcode=mock');
+    final page = MobiPage(base: configured);
+
+    test(
+      'normal entry strips the old path and credentials; legacy opts in',
+      () {
+        expect(
+          page.entry('es-LA').toString(),
+          'https://example.com:8443/es-LA/request-auth',
+        );
+        expect(page.entry('en-US', legacy: true), configured);
+      },
+    );
+
+    test('only trusts the exact scheme, host and port', () {
+      expect(page.trusts(page.entry('en-US')), isTrue);
+      for (final url in [
+        'http://example.com:8443/en-US/request-auth',
+        'https://example.com/en-US/request-auth',
+        'https://sub.example.com:8443/en-US/request-auth',
+        'https://example.com.evil:8443/en-US/request-auth',
+        'file:///assets/concierge_demo.html',
+      ]) {
+        expect(page.trusts(Uri.parse(url)), isFalse, reason: url);
+      }
+    });
+
+    test('auth and chat accept opposite classes of message', () {
+      final request = page.entry('en-US').replace(query: 'retry=1');
+      final chat = request.resolve('new');
+      expect(page.accepts(request, credential: true), isTrue);
+      expect(page.accepts(request, credential: false), isFalse);
+      expect(page.accepts(chat, credential: true), isFalse);
+      expect(page.accepts(chat, credential: false), isTrue);
+    });
+
+    test('the bundled asset has a separate local-only policy', () {
+      final local = MobiPage(
+        base: configured,
+        localAsset: 'assets/concierge_demo.html',
+      );
+      final asset = Uri.parse(
+        'file:///android_asset/flutter_assets/assets/concierge_demo.html',
+      );
+      expect(local.accepts(asset, credential: true), isTrue);
+      expect(
+        local.accepts(asset.replace(fragment: 'chat'), credential: false),
+        isTrue,
+      );
+      expect(local.trusts(page.entry('en-US')), isFalse);
+    });
+  });
+
+  group('Mobi outbox', () {
+    late bool signedIn;
+    late List<BridgePayload> posted;
+    late MobiBridgeOutbox outbox;
+
+    setUp(() {
+      signedIn = true;
+      posted = [];
+      outbox = MobiBridgeOutbox(
+        isSignedIn: () => signedIn,
+        post: (payload) async {
+          posted.add(payload);
+          return true;
+        },
+      );
+    });
+
+    test(
+      'holds prompt, locale and connectivity until a chat page is ready',
+      () async {
+        await outbox.observeConnectivity(true);
+        await outbox.openPrompt('ask Mobi');
+        await outbox.changeLocale('es-LA');
+        await outbox.observeConnectivity(false);
+        expect(posted, isEmpty);
+
+        await outbox.pageReady();
+        expect(posted, [
+          {'type': 'OPEN_PROMPT', 'prompt': 'ask Mobi'},
+          {'type': 'CHANGE_LOCALE', 'locale': 'es-LA'},
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+        ]);
+      },
+    );
+
+    test(
+      'connectivity sends only changes, coalescing while chatter is paused',
+      () async {
+        await outbox.pageReady();
+        await outbox.observeConnectivity(true);
+        await outbox.observeConnectivity(true);
+        expect(posted, isEmpty);
+
+        outbox.pageLoading();
+        await outbox.observeConnectivity(false);
+        await outbox.observeConnectivity(true);
+        await outbox.pageReady();
+        expect(posted, isEmpty);
+
+        await outbox.observeConnectivity(false);
+        await outbox.observeConnectivity(false);
+        await outbox.observeConnectivity(true);
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+        ]);
+      },
+    );
+
+    test(
+      'logout waits during auth, takes priority and discards stale prompts',
+      () async {
+        await outbox.openPrompt('previous user');
+        signedIn = false;
+        await outbox.signOut();
+        expect(posted, isEmpty);
+        await outbox.pageReady();
+        await outbox.openPrompt('signed out');
+        expect(posted, [
+          {'type': 'LOGOUT'},
+        ]);
+
+        signedIn = true;
+        outbox.signIn();
+        await outbox.openPrompt('new user');
+        expect(posted, hasLength(1));
+        await outbox.pageReady();
+        expect(posted.last, {'type': 'OPEN_PROMPT', 'prompt': 'new user'});
+      },
+    );
+
+    test(
+      'puts an unsent message back behind the next readiness gate',
+      () async {
+        final firstSend = Completer<bool>();
+        var attempts = 0;
+        final racing = MobiBridgeOutbox(
+          isSignedIn: () => signedIn,
+          post: (payload) async {
+            if (++attempts == 1) return firstSend.future;
+            posted.add(payload);
+            return true;
+          },
+        );
+        await racing.openPrompt('keep me');
+        final firstReady = racing.pageReady();
+        racing.pageLoading();
+        firstSend.complete(false);
+        await firstReady;
+        expect(posted, isEmpty);
+
+        await racing.pageReady();
+        expect(posted.single, {'type': 'OPEN_PROMPT', 'prompt': 'keep me'});
+      },
+    );
+  });
+}

@@ -12,6 +12,11 @@ const String kDemoAuthCode = String.fromEnvironment(
   defaultValue: 'usr-002',
 );
 
+const String kDemoSecondCardAuthCode = String.fromEnvironment(
+  'DEMO_AUTH_CODE_CARD_2',
+  defaultValue: 'usr-003',
+);
+
 /// Supplies the code the shell sends to the concierge page in `AUTH_CODE`.
 ///
 /// A real implementation asks the identity provider for a new single-use
@@ -37,10 +42,14 @@ class DemoAuthCodeSource implements AuthCodeSource {
 /// may be signed in at all. Stands in for a real native session.
 class NativeAuth {
   final AuthCodeSource codeSource;
+  final Map<int, AuthCodeSource> cardCodeSources;
   bool _isSignedIn;
+  int _generation = 0;
+  int _activeCard = 0;
 
   NativeAuth({
     this.codeSource = const DemoAuthCodeSource(),
+    this.cardCodeSources = const {},
     bool isSignedIn = true,
   }) : _isSignedIn = isSignedIn;
 
@@ -48,14 +57,30 @@ class NativeAuth {
 
   void signIn() => _isSignedIn = true;
 
-  void signOut() => _isSignedIn = false;
+  int get generation => _generation;
+
+  int get activeCard => _activeCard;
+
+  void signOut() {
+    _isSignedIn = false;
+    _generation++;
+  }
+
+  bool selectCard(int card) {
+    if (!_isSignedIn || card == _activeCard) return false;
+    _activeCard = card;
+    _generation++;
+    return true;
+  }
 
   /// Mints a code for one `AUTH_REQUEST`, or returns null while signed out.
   Future<String?> codeForAuthRequest() async {
     if (!_isSignedIn) return null;
-    final code = await codeSource.nextCode();
-    // A real provider may be slow; don't hand out a code for a user who
-    // signed out while it was being minted.
-    return _isSignedIn ? code : null;
+    final generation = _generation;
+    final source = cardCodeSources[_activeCard] ?? codeSource;
+    final code = await source.nextCode();
+    // The active native session may have changed while the provider worked,
+    // even if the app is signed in again by the time this request completes.
+    return _isSignedIn && generation == _generation ? code : null;
   }
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:concierge_demo_app/concierge_tab.dart';
+import 'package:concierge_demo_app/mobi_bridge.dart';
 import 'package:concierge_demo_app/native_auth.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -40,7 +41,10 @@ void main() {
         message,
         onAuthRequest: () => answerAuthRequest(
           auth,
-          postToPage: (payload) async => posted.add(payload),
+          postToPage: (payload) async {
+            posted.add(payload);
+            return true;
+          },
           logger: logs.add,
         ),
         onOpenPage: (_) {},
@@ -122,6 +126,87 @@ void main() {
       expect(posted, isEmpty);
     });
 
+    test('drops a code started before sign-out even after sign-in', () async {
+      final source = _CompleterCodeSource();
+      final auth = NativeAuth(codeSource: source);
+
+      final reply = sendAuthRequest(auth);
+      auth.signOut();
+      auth.signIn();
+      source.completer.complete('previous-session');
+      await reply;
+
+      expect(posted, isEmpty);
+    });
+
+    test(
+      'selecting a new card invalidates a pending code and uses its source',
+      () async {
+        final source = _CompleterCodeSource();
+        final auth = NativeAuth(
+          codeSource: source,
+          cardCodeSources: const {1: DemoAuthCodeSource('card-2')},
+        );
+
+        final reply = sendAuthRequest(auth);
+        expect(auth.selectCard(1), isTrue);
+        expect(auth.selectCard(1), isFalse);
+        source.completer.complete('previous-card');
+        await reply;
+        await sendAuthRequest(auth);
+
+        expect(posted, [
+          {'type': 'AUTH_CODE', 'code': 'card-2'},
+        ]);
+      },
+    );
+
+    test(
+      'mints and posts only on the trusted current request-auth page',
+      () async {
+        final page = MobiPage(base: Uri.parse('https://mobi.example'));
+        final auth = NativeAuth(codeSource: _SequentialCodeSource());
+        var current = Uri.parse('https://untrusted.example/en-US/request-auth');
+        Future<void> answer() => answerAuthRequest(
+          auth,
+          isCurrentRequest: () async => page.accepts(current, credential: true),
+          postToPage: (payload) async {
+            posted.add(payload);
+            return true;
+          },
+        );
+
+        await answer();
+        current = Uri.parse('https://mobi.example/en-US/new');
+        await answer();
+        current = Uri.parse('https://mobi.example/en-US/request-auth');
+        await answer();
+        expect(posted, [
+          {'type': 'AUTH_CODE', 'code': 'code-1'},
+        ]);
+      },
+    );
+
+    test('rechecks the current WebView page after minting', () async {
+      final source = _CompleterCodeSource();
+      final page = MobiPage(base: Uri.parse('https://mobi.example'));
+      var current = page.entry('en-US');
+
+      final reply = answerAuthRequest(
+        NativeAuth(codeSource: source),
+        isCurrentRequest: () async => page.accepts(current, credential: true),
+        postToPage: (payload) async {
+          posted.add(payload);
+          return true;
+        },
+      );
+      await Future<void>.delayed(Duration.zero);
+      current = Uri.parse('https://mobi.example:8443/en-US/request-auth');
+      source.completer.complete('code-1');
+      await reply;
+      expect(posted, isEmpty);
+    });
+
     test('logs code source failures without replying or throwing', () async {
       final auth = NativeAuth(codeSource: _FailingCodeSource());
 
@@ -147,7 +232,7 @@ void main() {
       'https://example.com/terms',
       'http://example.com/terms',
     ]) {
-      test('launches $url in an external application', () async {
+      test('launches $url in an in-app browser', () async {
         Uri? launchedUri;
         LaunchMode? launchedMode;
 
@@ -163,7 +248,7 @@ void main() {
         );
 
         expect(launchedUri, Uri.parse(url));
-        expect(launchedMode, LaunchMode.externalApplication);
+        expect(launchedMode, LaunchMode.inAppBrowserView);
       });
     }
 
@@ -172,6 +257,12 @@ void main() {
       'data:text/html,hello',
       'file:///etc/passwd',
       'myapp://account',
+      'https://unlisted.example',
+      'https://sub.example.com',
+      'https://example.com.evil.test',
+      'https://example.com@evil.test',
+      'https://unexpected@example.com',
+      '//example.com/terms',
     ]) {
       test('rejects ${Uri.parse(url).scheme} URLs', () async {
         var launchCount = 0;
@@ -245,16 +336,34 @@ void main() {
     });
   });
 
-  test('unknown message types remain logged as unhandled', () async {
+  test('malformed and unknown message types are silently ignored', () async {
     final logs = <String>[];
-
-    await dispatchMobiBridgeMessage(
+    for (final message in [
       '{"type":"SOMETHING_NEW"}',
-      onAuthRequest: () async {},
-      onOpenPage: (_) {},
-      logger: logs.add,
-    );
+      '{',
+      '[]',
+      '{"type":12}',
+    ]) {
+      await dispatchMobiBridgeMessage(
+        message,
+        onAuthRequest: () async => fail('must not mint a credential'),
+        onOpenPage: (_) => fail('must not navigate'),
+        logger: logs.add,
+      );
+    }
+    expect(logs, isEmpty);
+  });
 
-    expect(logs, contains('[Bridge] unhandled type: SOMETHING_NEW'));
+  test('OPEN_PAGE only accepts the five supported destinations', () async {
+    final pages = <String>[];
+    const supported = ['home', 'benefits', 'membership', 'profile', 'cards'];
+    for (final page in [...supported, 'notifications', 'language', 'unknown']) {
+      await dispatchMobiBridgeMessage(
+        '{"type":"OPEN_PAGE","page":"$page"}',
+        onAuthRequest: () async => fail('must not mint a credential'),
+        onOpenPage: pages.add,
+      );
+    }
+    expect(pages, supported);
   });
 }

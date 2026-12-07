@@ -60,17 +60,16 @@ class _RootShellState extends State<RootShell> {
     'home': 0,
     'benefits': 1,
     'membership': 2,
-    // profile/cards/notifications/language don't have dedicated tabs yet —
-    // route them to More until they do.
     'profile': 4,
     'cards': 4,
-    'notifications': 4,
-    'language': 4,
   };
 
   int _index = 0;
   String _locale = kLanguageOptions.first.code;
-  final NativeAuth _auth = NativeAuth();
+  String? _morePage;
+  final NativeAuth _auth = NativeAuth(
+    cardCodeSources: const {1: DemoAuthCodeSource(kDemoSecondCardAuthCode)},
+  );
   final GlobalKey<ConciergeTabState> _conciergeKey =
       GlobalKey<ConciergeTabState>();
 
@@ -82,6 +81,7 @@ class _RootShellState extends State<RootShell> {
   // Triggered from the Language screen (More tab): just sends CHANGE_LOCALE
   // and updates the on-screen indicator — doesn't jump to the Concierge tab.
   Future<void> _changeLocale(String locale) async {
+    if (locale == _locale) return;
     setState(() => _locale = locale);
     await _conciergeKey.currentState?.changeLocale(locale);
   }
@@ -97,12 +97,13 @@ class _RootShellState extends State<RootShell> {
   // fresh load goes to /request-auth and sends AUTH_REQUEST.
   Future<void> _signIn() async {
     setState(_auth.signIn);
-    await _conciergeKey.currentState?.reload();
+    await _conciergeKey.currentState?.signIn();
   }
 
-  Future<void> _openChips(String category) async {
-    setState(() => _index = _conciergeIndex);
-    await _conciergeKey.currentState?.openChips(category);
+  Future<void> _switchCard() async {
+    if (!_auth.selectCard(1 - _auth.activeCard)) return;
+    setState(() {});
+    await _conciergeKey.currentState?.reload();
   }
 
   Future<void> _openPrompt(String prompt) async {
@@ -112,27 +113,37 @@ class _RootShellState extends State<RootShell> {
 
   void _openPage(String page) {
     final index = _pageToTabIndex[page];
-    if (index == null) {
-      debugPrint('[Bridge] OPEN_PAGE: unknown page "$page"');
-      return;
-    }
-    setState(() => _index = index);
+    if (index == null) return;
+    setState(() {
+      _index = index;
+      _morePage = index == 4 ? page : null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[
       const PlaceholderTab(label: 'Home'),
-      BenefitsTab(onOpenChips: _openChips, onOpenPrompt: _openPrompt),
+      BenefitsTab(onOpenPrompt: _openPrompt),
       const PlaceholderTab(label: 'Membership'),
-      ConciergeTab(key: _conciergeKey, auth: _auth, onOpenPage: _openPage),
+      ConciergeTab(
+        key: _conciergeKey,
+        auth: _auth,
+        locale: _locale,
+        onOpenPage: _openPage,
+      ),
       MoreTab(
         onClearCookies: _clearCookiesAndReload,
         currentLocale: _locale,
         onChangeLocale: _changeLocale,
+        page: _morePage,
         isSignedIn: _auth.isSignedIn,
+        activeCard: _auth.activeCard,
+        onOpenPage: _openPage,
+        onBack: () => setState(() => _morePage = null),
         onLogout: _logout,
         onSignIn: _signIn,
+        onSwitchCard: _switchCard,
       ),
     ];
 
@@ -155,7 +166,10 @@ class _RootShellState extends State<RootShell> {
       bottomNavigationBar: _BottomNav(
         index: _index,
         tabs: _tabs,
-        onTap: (i) => setState(() => _index = i),
+        onTap: (i) => setState(() {
+          _index = i;
+          _morePage = null;
+        }),
       ),
     );
   }
