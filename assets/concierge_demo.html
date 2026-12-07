@@ -70,18 +70,26 @@
       min-height: 48px;
     }
 
-    #auth-status {
-      margin-top: 12px;
-      background: #111114;
-      border: 1px solid #24242a;
-      border-radius: 12px;
-      padding: 12px 14px;
-      font-size: 14px;
+    [hidden] { display: none !important; }
+
+    #sign-in, #error {
+      text-align: center;
+      margin: 24vh auto 0;
     }
 
-    #auth-status.warn {
-      border-color: rgba(232, 181, 154, 0.7);
-      color: #e8b59a;
+    .spinner {
+      width: 32px;
+      height: 32px;
+      margin: auto;
+      border: 3px solid #3c3030;
+      border-top-color: #e8b59a;
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
     }
 
     #log {
@@ -101,127 +109,119 @@
 </head>
 
 <body>
-  <h1>Concierge Bridge Demo<span id="locale-badge">en-US</span></h1>
-  <p class="sub">Local page standing in for the remote concierge site.</p>
+  <section id="sign-in" role="status">
+    <div class="spinner" aria-hidden="true"></div>
+    <p>Signing in…</p>
+  </section>
 
-  <div id="auth-status">Signed out</div>
+  <section id="error" hidden>
+    <p role="alert">We couldn’t sign you in.</p>
+    <button id="retry" type="button">Try again</button>
+  </section>
 
-  <p class="sub" style="margin-top: 12px;">Simulate a page → app message (OPEN_PAGE):</p>
-  <div class="actions">
-    <button onclick="sendOpenPage('home')">home</button>
-    <button onclick="sendOpenPage('benefits')">benefits</button>
-    <button onclick="sendOpenPage('membership')">membership</button>
-    <button onclick="sendOpenPage('profile')">more</button>
-  </div>
+  <main id="chat" hidden>
+    <h1>Concierge Bridge Demo<span id="locale-badge">en-US</span></h1>
+    <p class="sub">Bundled demo chat (no network or real Visa credentials).</p>
+    <p id="offline" role="status" hidden>You’re offline.</p>
 
-  <p class="sub" style="margin-top: 12px;">Request an auth code from the app again (sent automatically on load):</p>
-  <div class="actions">
-    <button onclick="requestAuth()">Send AUTH_REQUEST</button>
-  </div>
+    <p class="sub">Navigate to a native screen:</p>
+    <div class="actions">
+      <button onclick="sendOpenPage('home')">Home</button>
+      <button onclick="sendOpenPage('benefits')">Benefits</button>
+      <button onclick="sendOpenPage('membership')">Membership</button>
+      <button onclick="sendOpenPage('profile')">Profile</button>
+      <button onclick="sendOpenPage('cards')">Cards</button>
+    </div>
 
-  <p class="sub" style="margin-top: 12px;">Open an external URL in the system browser:</p>
-  <div class="actions">
-    <button onclick="sendOpenExternalUrl('https://example.com/terms')">Open example.com</button>
-  </div>
+    <div class="actions">
+      <button onclick="postToNative({type: 'OPEN_EXTERNAL_URL', url: 'https://example.com/terms'})">
+        Open example.com
+      </button>
+      <button id="renew" type="button">Simulate expired session</button>
+    </div>
 
-  <div id="log">waiting…</div>
+    <div id="log"></div>
+  </main>
 
   <script>
-    const logEl = document.getElementById('log');
-    function log(line) {
-      logEl.textContent += '\n' + line;
-      logEl.scrollTop = logEl.scrollHeight;
-    }
+    const spinner = document.getElementById('sign-in');
+    const error = document.getElementById('error');
+    const chat = document.getElementById('chat');
+    const log = document.getElementById('log');
+    const localeBadge = document.getElementById('locale-badge');
+    const offline = document.getElementById('offline');
+    let timer;
+    let requested = false;
 
     function postToNative(payload) {
-      const message = JSON.stringify(payload);
-      // iOS exposes window.webkit.messageHandlers.MobiBridge; the plugin
-      // also aliases it as window.MobiBridge so this works on both platforms.
-      if (window.MobiBridge && window.MobiBridge.postMessage) {
-        window.MobiBridge.postMessage(message);
-      } else if (window.webkit?.messageHandlers?.MobiBridge) {
-        window.webkit.messageHandlers.MobiBridge.postMessage(message);
-      } else {
-        log('ERROR: MobiBridge channel not found');
-        return;
-      }
-      log('-> sent ' + payload.type);
+      const bridge = window.MobiBridge ?? window.webkit?.messageHandlers?.MobiBridge;
+      bridge?.postMessage(JSON.stringify(payload));
     }
 
     function sendOpenPage(page) {
       postToNative({ type: 'OPEN_PAGE', page });
     }
 
-    function sendOpenExternalUrl(url) {
-      postToNative({ type: 'OPEN_EXTERNAL_URL', url });
-    }
-
-    // Sign-in, mirroring the real concierge's /request-auth page: every load
-    // starts signed out (this stand-in keeps its session in memory only) and
-    // asks the app for a code. With no AUTH_CODE after 3 seconds it shows the
-    // "reload the app" warning and never retries by itself; a late code still
-    // signs in. LOGOUT signs out without asking for a new code — the app
-    // reloads this page once a native user signs in again.
-    const AUTH_REQUEST_TIMEOUT_MS = 3000;
-    const statusEl = document.getElementById('auth-status');
-    let awaitingCode = false;
-    let authTimer = null;
-    const usedCodes = new Set();
-
-    function setStatus(text, warn) {
-      statusEl.textContent = text;
-      statusEl.classList.toggle('warn', !!warn);
-    }
-
     function requestAuth() {
-      awaitingCode = true;
-      clearTimeout(authTimer);
-      authTimer = setTimeout(() => {
-        log('!! no AUTH_CODE within ' + AUTH_REQUEST_TIMEOUT_MS / 1000 + 's');
-        setStatus('Couldn\'t sign you in. Please reload the app.', true);
-      }, AUTH_REQUEST_TIMEOUT_MS);
-      setStatus('Requesting an auth code…');
+      clearTimeout(timer);
+      requested = true;
+      chat.hidden = error.hidden = true;
+      spinner.hidden = false;
+      timer = setTimeout(() => {
+        spinner.hidden = true;
+        error.hidden = false;
+      }, 10_000);
       postToNative({ type: 'AUTH_REQUEST' });
     }
 
-    function receiveAuthCode(code) {
-      clearTimeout(authTimer);
-      // The real page doesn't guard against these; flag them here so the
-      // app's promises are easy to check by hand.
-      if (!awaitingCode) log('!! AUTH_CODE arrived without an AUTH_REQUEST');
-      if (usedCodes.has(code)) {
-        log('!! code was already used; a real single-use exchange would fail ' +
-          '(fine for MOCK_AUTH user ids)');
-      }
-      awaitingCode = false;
-      usedCodes.add(code);
-      // Stands in for POST /api/auth/code-exchange.
-      setStatus('Signed in with code ' + code);
+    function enterRequestAuth() {
+      location.hash = 'request-auth';
     }
 
-    function logout() {
-      clearTimeout(authTimer);
-      awaitingCode = false;
-      setStatus('Signed out. Please reload the app.', true);
-    }
+    window.addEventListener('hashchange', () => {
+      if (location.hash !== '#chat') requestAuth();
+    });
 
-    // App → page messages, delivered via window.postMessage. AUTH_CODE and
-    // LOGOUT drive sign-in above, CHANGE_LOCALE updates the badge, and the
-    // rest are just logged.
+    document.getElementById('retry').addEventListener('click', requestAuth);
+    document.getElementById('renew').addEventListener('click', enterRequestAuth);
+
+    // Credentials are only accepted after a request on the auth screen.
+    // The listener remains active after the timeout, like the real Mobi page.
     window.addEventListener('message', (event) => {
+      if (event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
       if (!data || typeof data !== 'object') return;
-      log('<- received: ' + JSON.stringify(data));
-      if (data.type === 'CHANGE_LOCALE' && data.locale) {
-        document.getElementById('locale-badge').textContent = data.locale;
-      } else if (data.type === 'AUTH_CODE' && typeof data.code === 'string') {
-        receiveAuthCode(data.code);
-      } else if (data.type === 'LOGOUT') {
-        logout();
+      if (location.hash !== '#chat') {
+        if (!requested || data.type !== 'AUTH_CODE' || typeof data.code !== 'string' || !data.code) return;
+        requested = false;
+        clearTimeout(timer);
+        spinner.hidden = error.hidden = true;
+        log.textContent = 'Signed in to demo chat.';
+        chat.hidden = false;
+        location.hash = 'chat';
+        return;
+      }
+
+      switch (data.type) {
+        case 'CHANGE_LOCALE':
+          if (typeof data.locale === 'string' && data.locale !== localeBadge.textContent) {
+            localeBadge.textContent = data.locale;
+            log.textContent = 'New chat (' + data.locale + ').';
+          }
+          break;
+        case 'OPEN_PROMPT':
+          if (typeof data.prompt === 'string') log.textContent = 'New chat: ' + data.prompt;
+          break;
+        case 'CONNECTIVITY_CHANGE':
+          if (typeof data.isOnline === 'boolean') offline.hidden = data.isOnline;
+          break;
+        case 'LOGOUT':
+          enterRequestAuth();
+          break;
       }
     });
 
-    log('loaded — waiting for CHANGE_LOCALE / OPEN_CHIPS / OPEN_PROMPT / AUTH_CODE / LOGOUT');
+    // Install the listener before requesting a credential on every load.
     requestAuth();
   </script>
 </body>
