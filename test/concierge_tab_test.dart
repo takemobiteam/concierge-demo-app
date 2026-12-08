@@ -225,6 +225,37 @@ void main() {
         {'type': 'AUTH_CODE', 'code': kDemoAuthCode},
       ]);
     });
+
+    test('the synthetic backend mock source sends fresh values', () async {
+      final auth = NativeAuth(codeSource: SyntheticAuthCodeSource(1));
+      await sendAuthRequest(auth);
+      await sendAuthRequest(auth);
+
+      final codes = posted.map((payload) => payload['code']).toSet();
+      expect(codes, hasLength(2));
+      expect(codes, everyElement(startsWith('demo-card-1-')));
+    });
+
+    test('staging uses each code once across retries and cards', () async {
+      final pools = StagingAuthCodePools(reserved: ['legacy']);
+      final auth = NativeAuth(
+        codeSource: pools.forCard('legacy, , shared, first-card'),
+        cardCodeSources: {1: pools.forCard('shared, second-card, legacy')},
+      );
+
+      await Future.wait([sendAuthRequest(auth), sendAuthRequest(auth)]);
+      await sendAuthRequest(auth); // First card exhausted.
+      expect(auth.selectCard(1), isTrue);
+      await sendAuthRequest(auth);
+      await sendAuthRequest(auth); // Second card exhausted.
+      expect(auth.selectCard(0), isTrue);
+      await sendAuthRequest(auth); // Switching back does not refill a pool.
+
+      expect(
+        posted.map((payload) => payload['code']),
+        unorderedEquals(['shared', 'first-card', 'second-card']),
+      );
+    });
   });
 
   group('OPEN_EXTERNAL_URL', () {

@@ -86,9 +86,9 @@ void main() {
 
         await outbox.pageReady();
         expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
           {'type': 'OPEN_PROMPT', 'prompt': 'ask Mobi'},
           {'type': 'CHANGE_LOCALE', 'locale': 'es-LA'},
-          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
         ]);
       },
     );
@@ -99,13 +99,19 @@ void main() {
         await outbox.pageReady();
         await outbox.observeConnectivity(true);
         await outbox.observeConnectivity(true);
-        expect(posted, isEmpty);
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+        ]);
+        posted.clear();
 
         outbox.pageLoading();
         await outbox.observeConnectivity(false);
         await outbox.observeConnectivity(true);
         await outbox.pageReady();
-        expect(posted, isEmpty);
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+        ]);
+        posted.clear();
 
         await outbox.observeConnectivity(false);
         await outbox.observeConnectivity(false);
@@ -116,6 +122,40 @@ void main() {
         ]);
       },
     );
+
+    test('initial offline state is sent to each new chat document', () async {
+      await outbox.observeConnectivity(false);
+      expect(posted, isEmpty);
+      await outbox.pageReady();
+      await outbox.pageReady(); // Repeated ready events do not duplicate.
+      outbox.pageLoading();
+      await outbox.pageReady();
+      expect(posted, [
+        {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+        {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+      ]);
+    });
+
+    test('an in-flight update does not initialize the next document', () async {
+      final firstSend = Completer<bool>();
+      final racing = MobiBridgeOutbox(
+        isSignedIn: () => signedIn,
+        post: (payload) async {
+          posted.add(payload);
+          return posted.length == 1 ? firstSend.future : true;
+        },
+      );
+      await racing.observeConnectivity(false);
+      final oldReady = racing.pageReady();
+      racing.pageLoading();
+      await racing.pageReady();
+      firstSend.complete(true);
+      await oldReady;
+      expect(posted, [
+        {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+        {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+      ]);
+    });
 
     test(
       'logout waits during auth, takes priority and discards stale prompts',
@@ -163,5 +203,26 @@ void main() {
         expect(posted.single, {'type': 'OPEN_PROMPT', 'prompt': 'keep me'});
       },
     );
+
+    test('a failed in-flight prompt does not block logout', () async {
+      final promptSend = Completer<bool>();
+      final racing = MobiBridgeOutbox(
+        isSignedIn: () => signedIn,
+        post: (payload) async {
+          posted.add(payload);
+          return payload['type'] == 'OPEN_PROMPT' ? promptSend.future : true;
+        },
+      );
+      await racing.pageReady();
+      final send = racing.openPrompt('previous user');
+      signedIn = false;
+      await racing.signOut();
+      promptSend.complete(false);
+      await send;
+      expect(posted, [
+        {'type': 'OPEN_PROMPT', 'prompt': 'previous user'},
+        {'type': 'LOGOUT'},
+      ]);
+    });
   });
 }

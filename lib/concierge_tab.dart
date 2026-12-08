@@ -4,8 +4,10 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
 import 'mobi_bridge.dart';
@@ -95,6 +97,10 @@ Future<void> answerAuthRequest(
 }) async {
   final log = logger ?? debugPrint;
   final generation = auth.generation;
+  if (!auth.isSignedIn) {
+    log('[Bridge] ignored AUTH_REQUEST: signed out');
+    return;
+  }
   if (isCurrentRequest != null && !await isCurrentRequest()) return;
   if (auth.generation != generation) return;
   final String? code;
@@ -104,10 +110,7 @@ Future<void> answerAuthRequest(
     log('[Bridge] failed to get an auth code');
     return;
   }
-  if (code == null) {
-    log('[Bridge] ignored AUTH_REQUEST: signed out');
-    return;
-  }
+  if (code == null || code.isEmpty) return;
   if (isCurrentRequest != null && !await isCurrentRequest()) return;
   if (!auth.isSignedIn || auth.generation != generation) return;
   if (await postToPage({'type': 'AUTH_CODE', 'code': code})) {
@@ -170,7 +173,9 @@ class ConciergeTabState extends State<ConciergeTab>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   late final WebViewController _controller;
   late final MobiBridgeOutbox _bridge;
-  late final Future<void> _setup;
+  late final Future<bool> _setup;
+  MethodChannel? _bridgeEvents;
+  bool _bridgeUnavailable = false;
   final _page = MobiPage(
     base: Uri.parse(kConciergeUrl),
     localAsset: _local ? kLocalConciergeAsset : null,
@@ -235,8 +240,12 @@ class ConciergeTabState extends State<ConciergeTab>
 
   Future<void> _loadConcierge({bool initial = false}) async {
     _pageLoading();
-    await _setup;
+    final bridgeInstalled = await _setup;
     if (!mounted) return;
+    if (!bridgeInstalled) {
+      if (!_bridgeUnavailable) setState(() => _bridgeUnavailable = true);
+      return;
+    }
     if (_local) {
       await _bridge.changeLocale(_locale);
       await _controller.loadFlutterAsset(kLocalConciergeAsset);
@@ -267,7 +276,7 @@ class ConciergeTabState extends State<ConciergeTab>
     unawaited(_checkConnectivity());
   }
 
-  Future<void> _configureWebView() async {
+  Future<bool> _configureWebView() async {
     final platform = _controller.platform;
     if (kDebugMode && platform is WebKitWebViewController) {
       await platform.setInspectable(true);
@@ -275,10 +284,6 @@ class ConciergeTabState extends State<ConciergeTab>
     await _controller.setJavaScriptMode(JavaScriptMode.unrestricted);
     await _controller.setBackgroundColor(kBgColor);
     await _controller.setOverScrollMode(WebViewOverScrollMode.never);
-    await _controller.addJavaScriptChannel(
-      'MobiBridge',
-      onMessageReceived: (msg) => unawaited(_onBridgeMessage(msg)),
-    );
     await _controller.setNavigationDelegate(
       NavigationDelegate(
         onNavigationRequest: (request) {
@@ -306,6 +311,33 @@ class ConciergeTabState extends State<ConciergeTab>
         },
       ),
     );
+    if (!mounted) return false;
+    final id = switch (platform) {
+      AndroidWebViewController() => platform.webViewIdentifier,
+      WebKitWebViewController() => platform.webViewIdentifier,
+      _ => null,
+    };
+    if (id == null) return false;
+    final events = MethodChannel('mobi_bridge/$id');
+    _bridgeEvents = events;
+    events.setMethodCallHandler((call) async {
+      final arguments = call.arguments;
+      if (call.method != 'message' || arguments is! Map) return;
+      final sender = arguments['sender'];
+      final data = arguments['data'];
+      if (sender is String && data is String) {
+        await _onBridgeMessage(sender, data);
+      }
+    });
+    try {
+      return await const MethodChannel('mobi_bridge').invokeMethod<bool>(
+            'install',
+            {'id': id, 'origin': _local ? 'file://' : _page.base.origin},
+          ) ??
+          false;
+    } on PlatformException {
+      return false;
+    }
   }
 
   void _pageLoading() {
@@ -330,15 +362,17 @@ class ConciergeTabState extends State<ConciergeTab>
     }
   }
 
-  Future<void> _onBridgeMessage(JavaScriptMessage message) async {
-    if (!mounted) return;
+  Future<void> _onBridgeMessage(String sender, String message) async {
+    // The native receiver has already rejected subframes. Check its sender
+    // URL/origin separately from the current destination in the WebView.
+    if (!mounted || !_page.trusts(Uri.tryParse(sender))) return;
     final navigation = _navigationVersion;
     final uri = Uri.tryParse(await _controller.currentUrl() ?? '');
     if (!mounted || navigation != _navigationVersion || !_page.trusts(uri)) {
       return;
     }
     await dispatchMobiBridgeMessage(
-      message.message,
+      message,
       onAuthRequest: () => answerAuthRequest(
         widget.auth,
         isCurrentRequest: () async {
@@ -377,6 +411,7 @@ class ConciergeTabState extends State<ConciergeTab>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _bridgeEvents?.setMethodCallHandler(null);
     unawaited(_connectivitySubscription?.cancel());
     super.dispose();
   }
@@ -384,6 +419,11 @@ class ConciergeTabState extends State<ConciergeTab>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (_bridgeUnavailable) {
+      return const Center(
+        child: Text('MobiBridge is unavailable on this WebView.'),
+      );
+    }
     return WebViewWidget(controller: _controller);
   }
 }

@@ -13,6 +13,36 @@ void main() {
   runApp(const MyApp());
 }
 
+NativeAuth _createDemoAuth() {
+  if (kConciergeSource == 'local' ||
+      const bool.fromEnvironment('CONCIERGE_MOCK_AUTH_CODES')) {
+    return NativeAuth(
+      cardCodeSources: const {1: DemoAuthCodeSource(kDemoSecondCardAuthCode)},
+    );
+  }
+  if (const bool.fromEnvironment('CONCIERGE_SYNTHETIC_AUTH_CODES')) {
+    return NativeAuth(
+      codeSource: SyntheticAuthCodeSource(1),
+      cardCodeSources: {1: SyntheticAuthCodeSource(2)},
+    );
+  }
+  final pools = StagingAuthCodePools(
+    reserved: const bool.fromEnvironment('CONCIERGE_LEGACY_URL_AUTH')
+        ? Uri.parse(kConciergeUrl).queryParametersAll['authcode'] ?? const []
+        : const [],
+  );
+  return NativeAuth(
+    codeSource: pools.forCard(
+      const String.fromEnvironment('CONCIERGE_AUTH_CODES_CARD_1'),
+    ),
+    cardCodeSources: {
+      1: pools.forCard(
+        const String.fromEnvironment('CONCIERGE_AUTH_CODES_CARD_2'),
+      ),
+    },
+  );
+}
+
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
@@ -67,9 +97,7 @@ class _RootShellState extends State<RootShell> {
   int _index = 0;
   String _locale = kLanguageOptions.first.code;
   String? _morePage;
-  final NativeAuth _auth = NativeAuth(
-    cardCodeSources: const {1: DemoAuthCodeSource(kDemoSecondCardAuthCode)},
-  );
+  final NativeAuth _auth = _createDemoAuth();
   final GlobalKey<ConciergeTabState> _conciergeKey =
       GlobalKey<ConciergeTabState>();
 

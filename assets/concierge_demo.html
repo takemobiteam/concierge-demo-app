@@ -154,6 +154,7 @@
     let requested = false;
 
     function postToNative(payload) {
+      if (window !== window.top) return;
       const bridge = window.MobiBridge ?? window.webkit?.messageHandlers?.MobiBridge;
       bridge?.postMessage(JSON.stringify(payload));
     }
@@ -188,7 +189,7 @@
     // Credentials are only accepted after a request on the auth screen.
     // The listener remains active after the timeout, like the real Mobi page.
     window.addEventListener('message', (event) => {
-      if (event.source !== window || event.origin !== location.origin) return;
+      if (window !== window.top || event.source !== window || event.origin !== location.origin) return;
       const data = event.data;
       if (!data || typeof data !== 'object') return;
       if (location.hash !== '#chat') {

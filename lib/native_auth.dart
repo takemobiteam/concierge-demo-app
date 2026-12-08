@@ -1,6 +1,8 @@
+import 'dart:math';
+
 // Demo value for the code the shell sends in AUTH_CODE, set with
 // `--dart-define=DEMO_AUTH_CODE=...` (or the .env*.json files). A concierge
-// deployment running with MOCK_AUTH=true accepts a mock user id such as
+// deployment running with NEXT_PUBLIC_LOGIN_MODE=mock accepts a user id such as
 // `usr-002` as the code, and its mock exchanges aren't single-use, so one
 // fixed value works for every request.
 //
@@ -21,13 +23,14 @@ const String kDemoSecondCardAuthCode = String.fromEnvironment(
 ///
 /// A real implementation asks the identity provider for a new single-use
 /// code on every call. It must never return a code it has returned before,
-/// since the page exchanges each code exactly once.
+/// since the page exchanges each code exactly once. Returns null if no
+/// credential is available.
 abstract interface class AuthCodeSource {
-  Future<String> nextCode();
+  Future<String?> nextCode();
 }
 
 /// Returns the same configured value every time. Only suitable for a
-/// MOCK_AUTH concierge deployment (or the bundled local demo page), where
+/// mock-login concierge deployment (or the bundled local demo page), where
 /// codes are mock user ids and exchanges aren't single-use.
 class DemoAuthCodeSource implements AuthCodeSource {
   final String code;
@@ -36,6 +39,56 @@ class DemoAuthCodeSource implements AuthCodeSource {
 
   @override
   Future<String> nextCode() async => code;
+}
+
+/// Arbitrary fresh values for a local Mobi server using the backend mock.
+class SyntheticAuthCodeSource implements AuthCodeSource {
+  SyntheticAuthCodeSource(this.card);
+
+  final int card;
+  final _random = Random.secure();
+
+  @override
+  Future<String> nextCode() async {
+    final nonce = List.generate(
+      16,
+      (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+    ).join();
+    return 'demo-card-$card-$nonce';
+  }
+}
+
+/// Finite, opaque test codes issued by the staging backend. Sharing the used
+/// set across card sources prevents reusing even a code listed in both pools.
+class StagingAuthCodePools {
+  StagingAuthCodePools({Iterable<String> reserved = const []})
+    : _used = {...reserved};
+
+  final Set<String> _used;
+
+  AuthCodeSource forCard(String codes) => _StagingCardSource(
+    codes
+        .split(',')
+        .map((code) => code.trim())
+        .where((code) => code.isNotEmpty),
+    _used,
+  );
+}
+
+class _StagingCardSource implements AuthCodeSource {
+  _StagingCardSource(Iterable<String> codes, this._used)
+    : _codes = codes.iterator;
+
+  final Iterator<String> _codes;
+  final Set<String> _used;
+
+  @override
+  Future<String?> nextCode() async {
+    while (_codes.moveNext()) {
+      if (_used.add(_codes.current)) return _codes.current;
+    }
+    return null;
+  }
 }
 
 /// The shell's own signed-in state, which decides whether the concierge page

@@ -16,6 +16,7 @@ class MobiBridgeOutbox {
   void pageLoading() {
     _ready = false;
     _navigation++;
+    _lastSentOnline = null;
   }
 
   Future<void> pageReady() {
@@ -45,16 +46,7 @@ class MobiBridgeOutbox {
   }
 
   Future<void> observeConnectivity(bool online) {
-    final previous = _online;
     _online = online;
-    if (previous == null) {
-      _lastSentOnline = online; // Initial observation is not a change.
-    } else if (previous != online) {
-      _pending.removeWhere(
-        (message) => message['type'] == 'CONNECTIVITY_CHANGE',
-      );
-      _pending.add({'type': 'CONNECTIVITY_CHANGE', 'isOnline': online});
-    }
     return _flush();
   }
 
@@ -73,19 +65,30 @@ class MobiBridgeOutbox {
           }
           continue;
         }
-        if (!isSignedIn() || _pending.isEmpty) break;
-        final message = _pending.first;
-        final online = message['isOnline'] as bool?;
-        if (online != null && online == _lastSentOnline) {
-          _pending.removeAt(0);
+        if (!isSignedIn()) break;
+        // A new document starts with its own default connection state.
+        // Initialize it before sending any queued prompt.
+        final online = _online;
+        if (online != null && online != _lastSentOnline) {
+          final sent = await post({
+            'type': 'CONNECTIVITY_CHANGE',
+            'isOnline': online,
+          });
+          if (navigation != _navigation) continue;
+          if (!sent) {
+            if (_logoutPending) continue;
+            break;
+          }
+          _lastSentOnline = online;
           continue;
         }
+        if (_pending.isEmpty) break;
+        final message = _pending.first;
         if (!await post(message)) {
           if (navigation == _navigation && !_logoutPending) break;
           continue;
         }
         _pending.removeWhere((pending) => identical(pending, message));
-        if (online != null) _lastSentOnline = online;
       }
     } finally {
       _draining = false;
