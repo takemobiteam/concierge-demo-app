@@ -136,6 +136,79 @@ void main() {
       ]);
     });
 
+    test(
+      'waits for initial connectivity before sending queued chat messages',
+      () async {
+        await outbox.openPrompt('wait for connectivity');
+        await outbox.changeLocale('es-LA');
+        await outbox.pageReady();
+        expect(posted, isEmpty);
+
+        await outbox.observeConnectivity(false);
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+          {'type': 'OPEN_PROMPT', 'prompt': 'wait for connectivity'},
+          {'type': 'CHANGE_LOCALE', 'locale': 'es-LA'},
+        ]);
+      },
+    );
+
+    test(
+      'a failed initial connectivity check lets the queue proceed offline',
+      () async {
+        await outbox.pageReady();
+        await outbox.openPrompt('proceed offline');
+        await outbox.assumeOfflineIfUnknown();
+        await outbox.observeConnectivity(true);
+        await outbox.assumeOfflineIfUnknown();
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+          {'type': 'OPEN_PROMPT', 'prompt': 'proceed offline'},
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+        ]);
+      },
+    );
+
+    test(
+      'a failed connectivity send does not stall a newer observation',
+      () async {
+        final offlineSend = Completer<bool>();
+        final racing = MobiBridgeOutbox(
+          isSignedIn: () => signedIn,
+          post: (payload) async {
+            posted.add(payload);
+            return payload['isOnline'] == false ? offlineSend.future : true;
+          },
+        );
+        await racing.openPrompt('latest connection');
+        await racing.observeConnectivity(false);
+        final ready = racing.pageReady();
+        await racing.observeConnectivity(true);
+        offlineSend.complete(false);
+        await ready;
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false},
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+          {'type': 'OPEN_PROMPT', 'prompt': 'latest connection'},
+        ]);
+      },
+    );
+
+    test('does not spin on an unchanged failed connectivity send', () async {
+      final failing = MobiBridgeOutbox(
+        isSignedIn: () => signedIn,
+        post: (payload) async {
+          posted.add(payload);
+          expect(posted, hasLength(1));
+          return false;
+        },
+      );
+      await failing.openPrompt('keep this queued');
+      await failing.observeConnectivity(false);
+      await failing.pageReady();
+      expect(posted.single, {'type': 'CONNECTIVITY_CHANGE', 'isOnline': false});
+    });
+
     test('an in-flight update does not initialize the next document', () async {
       final firstSend = Completer<bool>();
       final racing = MobiBridgeOutbox(
@@ -175,32 +248,49 @@ void main() {
         await outbox.openPrompt('new user');
         expect(posted, hasLength(1));
         await outbox.pageReady();
-        expect(posted.last, {'type': 'OPEN_PROMPT', 'prompt': 'new user'});
+        await outbox.observeConnectivity(true);
+        expect(posted, [
+          {'type': 'LOGOUT'},
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+          {'type': 'OPEN_PROMPT', 'prompt': 'new user'},
+        ]);
       },
     );
 
     test(
       'puts an unsent message back behind the next readiness gate',
       () async {
+        final firstStarted = Completer<void>();
         final firstSend = Completer<bool>();
         var attempts = 0;
         final racing = MobiBridgeOutbox(
           isSignedIn: () => signedIn,
           post: (payload) async {
-            if (++attempts == 1) return firstSend.future;
+            if (payload['type'] == 'OPEN_PROMPT' && ++attempts == 1) {
+              firstStarted.complete();
+              return firstSend.future;
+            }
             posted.add(payload);
             return true;
           },
         );
+        await racing.observeConnectivity(true);
         await racing.openPrompt('keep me');
         final firstReady = racing.pageReady();
+        await firstStarted.future;
         racing.pageLoading();
         firstSend.complete(false);
         await firstReady;
-        expect(posted, isEmpty);
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+        ]);
 
         await racing.pageReady();
-        expect(posted.single, {'type': 'OPEN_PROMPT', 'prompt': 'keep me'});
+        expect(posted, [
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+          {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
+          {'type': 'OPEN_PROMPT', 'prompt': 'keep me'},
+        ]);
       },
     );
 
@@ -213,6 +303,7 @@ void main() {
           return payload['type'] == 'OPEN_PROMPT' ? promptSend.future : true;
         },
       );
+      await racing.observeConnectivity(true);
       await racing.pageReady();
       final send = racing.openPrompt('previous user');
       signedIn = false;
@@ -220,9 +311,43 @@ void main() {
       promptSend.complete(false);
       await send;
       expect(posted, [
+        {'type': 'CONNECTIVITY_CHANGE', 'isOnline': true},
         {'type': 'OPEN_PROMPT', 'prompt': 'previous user'},
         {'type': 'LOGOUT'},
       ]);
     });
+
+    for (final firstSent in [true, false]) {
+      test(
+        'stale LOGOUT result ($firstSent) cannot cancel a newer logout',
+        () async {
+          final firstLogout = Completer<bool>();
+          final racing = MobiBridgeOutbox(
+            isSignedIn: () => signedIn,
+            post: (payload) async {
+              posted.add(payload);
+              return posted.length == 1 ? firstLogout.future : true;
+            },
+          );
+          await racing.pageReady();
+          signedIn = false;
+          final oldSignOut = racing.signOut();
+
+          signedIn = true;
+          racing.signIn();
+          racing.pageLoading();
+          await racing.pageReady();
+          signedIn = false;
+          await racing.signOut();
+
+          firstLogout.complete(firstSent);
+          await oldSignOut;
+          expect(posted, [
+            {'type': 'LOGOUT'},
+            {'type': 'LOGOUT'},
+          ]);
+        },
+      );
+    }
   });
 }

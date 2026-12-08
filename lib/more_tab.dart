@@ -18,7 +18,7 @@ const List<LanguageOption> kLanguageOptions = [
 ];
 
 class MoreTab extends StatelessWidget {
-  final Future<void> Function() onClearCookies;
+  final Future<bool> Function() onClearCookies;
   final String currentLocale;
   final ValueChanged<String> onChangeLocale;
   final String? page;
@@ -48,9 +48,15 @@ class MoreTab extends StatelessWidget {
   Future<void> _clearWebViewData(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await onClearCookies();
+      final reloaded = await onClearCookies();
       messenger.showSnackBar(
-        const SnackBar(content: Text('WebView cookies cleared & reloaded')),
+        SnackBar(
+          content: Text(
+            reloaded
+                ? 'WebView cookies cleared & reloaded'
+                : 'WebView cookies cleared, but the page was not reloaded',
+          ),
+        ),
       );
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Failed: $e')));

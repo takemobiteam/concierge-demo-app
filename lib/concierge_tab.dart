@@ -189,7 +189,7 @@ class ConciergeTabState extends State<ConciergeTab>
   @override
   bool get wantKeepAlive => true;
 
-  Future<void> reload() => _loadConcierge();
+  Future<bool> reload() => _loadConcierge();
 
   Future<void> changeLocale(String locale) {
     _locale = locale;
@@ -198,9 +198,9 @@ class ConciergeTabState extends State<ConciergeTab>
 
   Future<void> logout() => _bridge.signOut();
 
-  Future<void> signIn() {
+  Future<void> signIn() async {
     _bridge.signIn();
-    return reload();
+    await reload();
   }
 
   Future<void> openPrompt(String prompt) => _bridge.openPrompt(prompt);
@@ -238,13 +238,13 @@ class ConciergeTabState extends State<ConciergeTab>
     }
   }
 
-  Future<void> _loadConcierge({bool initial = false}) async {
+  Future<bool> _loadConcierge({bool initial = false}) async {
     _pageLoading();
     final bridgeInstalled = await _setup;
-    if (!mounted) return;
+    if (!mounted) return false;
     if (!bridgeInstalled) {
       if (!_bridgeUnavailable) setState(() => _bridgeUnavailable = true);
-      return;
+      return false;
     }
     if (_local) {
       await _bridge.changeLocale(_locale);
@@ -253,6 +253,7 @@ class ConciergeTabState extends State<ConciergeTab>
       final entry = _page.entry(_locale, legacy: initial && _legacy);
       await _controller.loadRequest(entry);
     }
+    return true;
   }
 
   @override
@@ -279,7 +280,12 @@ class ConciergeTabState extends State<ConciergeTab>
   Future<bool> _configureWebView() async {
     final platform = _controller.platform;
     if (kDebugMode && platform is WebKitWebViewController) {
-      await platform.setInspectable(true);
+      try {
+        await platform.setInspectable(true);
+      } on PlatformException catch (error) {
+        // Inspection is optional and only available starting with iOS 16.4.
+        if (error.code != 'FWFUnsupportedVersionError') rethrow;
+      }
     }
     await _controller.setJavaScriptMode(JavaScriptMode.unrestricted);
     await _controller.setBackgroundColor(kBgColor);
@@ -390,7 +396,17 @@ class ConciergeTabState extends State<ConciergeTab>
 
   Future<void> _checkConnectivity() async {
     final version = _connectivityVersion;
-    final results = await _connectivity.checkConnectivity();
+    final List<ConnectivityResult> results;
+    try {
+      results = await _connectivity.checkConnectivity().timeout(
+        const Duration(seconds: 3),
+      );
+    } on Exception {
+      if (mounted && version == _connectivityVersion) {
+        await _bridge.assumeOfflineIfUnknown();
+      }
+      return;
+    }
     if (version == _connectivityVersion) _onConnectivity(results);
   }
 

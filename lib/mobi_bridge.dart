@@ -10,6 +10,7 @@ class MobiBridgeOutbox {
   int _navigation = 0;
   final bool Function() isSignedIn;
   bool _logoutPending = false;
+  int _logoutGeneration = 0;
   bool? _online;
   bool? _lastSentOnline;
 
@@ -26,6 +27,7 @@ class MobiBridgeOutbox {
 
   Future<void> signOut() {
     _logoutPending = true;
+    _logoutGeneration++;
     _pending.removeWhere((message) => message['type'] == 'OPEN_PROMPT');
     return _flush();
   }
@@ -50,6 +52,11 @@ class MobiBridgeOutbox {
     return _flush();
   }
 
+  Future<void> assumeOfflineIfUnknown() {
+    _online ??= false;
+    return _flush();
+  }
+
   Future<void> _flush() async {
     if (!_ready || _draining) return;
     _draining = true;
@@ -57,7 +64,9 @@ class MobiBridgeOutbox {
       while (_ready) {
         final navigation = _navigation;
         if (_logoutPending) {
+          final generation = _logoutGeneration;
           final sent = await post({'type': 'LOGOUT'});
+          if (generation != _logoutGeneration || !_logoutPending) continue;
           if (!sent && navigation == _navigation) break;
           if (sent && !isSignedIn()) {
             _logoutPending = false;
@@ -69,14 +78,15 @@ class MobiBridgeOutbox {
         // A new document starts with its own default connection state.
         // Initialize it before sending any queued prompt.
         final online = _online;
-        if (online != null && online != _lastSentOnline) {
+        if (online == null) break;
+        if (online != _lastSentOnline) {
           final sent = await post({
             'type': 'CONNECTIVITY_CHANGE',
             'isOnline': online,
           });
           if (navigation != _navigation) continue;
           if (!sent) {
-            if (_logoutPending) continue;
+            if (_logoutPending || _online != online) continue;
             break;
           }
           _lastSentOnline = online;

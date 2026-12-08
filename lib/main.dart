@@ -101,9 +101,9 @@ class _RootShellState extends State<RootShell> {
   final GlobalKey<ConciergeTabState> _conciergeKey =
       GlobalKey<ConciergeTabState>();
 
-  Future<void> _clearCookiesAndReload() async {
+  Future<bool> _clearCookiesAndReload() async {
     await WebViewCookieManager().clearCookies();
-    await _conciergeKey.currentState?.reload();
+    return await _conciergeKey.currentState?.reload() ?? false;
   }
 
   // Triggered from the Language screen (More tab): just sends CHANGE_LOCALE

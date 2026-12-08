@@ -36,8 +36,8 @@ backend required.
    ```sh
    flutter run --dart-define-from-file=.env.json
    ```
-   Matching VS Code launch configs ("Flutter (dev)" and "Flutter (dev, local
-   concierge demo)") are available in `.vscode/launch.json` if you'd rather
+   Matching VS Code launch configs (`Flutter (dev)` and
+   `Flutter (dev, local concierge mock)`) are available in `.vscode/launch.json` if you'd rather
    launch from the debugger.
 
 ## Sign-in over MobiBridge
@@ -55,10 +55,13 @@ bundled demo, return to Concierge and wait ten seconds after sign-out to see
 the retry screen, or use **Simulate expired session** from chat to test reauth.
 **More → Cards** switches the active card and reloads request-auth.
 **More → Language** sends `CHANGE_LOCALE` without reloading the WebView.
-**Benefits** opens the Concierge with a prompt once chat is ready. The app
-queues chat messages during sign-in, sends the current connectivity to each
-new chat document, and then sends changes. Connectivity here means that a
-network interface is available, not that the Mobi server is reachable.
+**Benefits** opens the Concierge and, if the native app is signed in, queues a
+prompt until chat is ready. Prompts selected while signed out are dropped;
+select the prompt again after signing back in. The app sends the current
+connectivity to each new chat document before queued chat messages, then
+sends changes. Connectivity means a network interface is available, not
+that the Mobi server is reachable. A failed or timed-out first check defaults
+to offline until the app receives a connectivity result.
 
 Only messages from the trusted main frame reach the app. Android requires a
 WebView provider that supports frame-aware web messages; if the bridge is
@@ -85,7 +88,11 @@ Choose a code source matching the Mobi server:
 | --- | --- |
 | Bundled stand-in or Mobi's self-contained mock login | The bundled page uses fixed mock IDs by default. For a server running `NEXT_PUBLIC_LOGIN_MODE=mock`, set `CONCIERGE_MOCK_AUTH_CODES=true`. Set `DEMO_AUTH_CODE` and `DEMO_AUTH_CODE_CARD_2` to IDs from Mobi's `server/auth/mock/users.json` (defaults: `usr-002` and `usr-003`). These are different mock users, not different cards on one account. |
 | Local AeroBlue Mobi with a server-side backend mock login (dev or staging backend) | Follow Mode 3 in [Mobi's env example](https://github.com/takemobiteam/vercel-ai-demo/blob/505498c0d30479748be0f511cc68b6143b95be08/.env.example): use embedded login, `NEXT_PUBLIC_VISA_MODE_AUTH=mock` and the test backend's `MOCK_LOGIN_KEY` **only in Mobi's local server config**. Set `CONCIERGE_SYNTHETIC_AUTH_CODES=true` in Flutter. The local Mobi server exchanges fresh codes for its configured mock cardholder. This tests retries and reloads, not card identity changes. Never include the key in Flutter or enable the backend mock on a hosted deployment. |
-| Hosted staging with a real code exchange | Leave both mock flags off. Set `CONCIERGE_AUTH_CODES_CARD_1` and `CONCIERGE_AUTH_CODES_CARD_2` to comma-separated single-use test codes issued for those cards. A code is consumed on issuance, even if the exchange is interrupted. Duplicate values are never reused within a run, including across pools, reloads, retries and card switches. If a pool runs out the host stays quiet; supply unused codes before restarting. |
+| Hosted staging with a real code exchange | Leave both mock flags off. Set `CONCIERGE_AUTH_CODES_CARD_1` and `CONCIERGE_AUTH_CODES_CARD_2` to comma-separated single-use test codes issued for those cards. A code is consumed when the app hands it out, even if the exchange is interrupted. Duplicate values are never reused within a run, including across pools, reloads, retries and card switches. If a pool runs out, the host stays quiet. |
+
+**Before every app restart**, remove or replace any code the app already
+handed out, even if neither pool ran out. The app only tracks used codes in
+memory for the current run.
 
 Use at most one remote mock flag. The fixed-ID mode takes precedence if both
 are set. The demo does not issue Visa credentials; real deployments should
@@ -100,6 +107,8 @@ provide the full legacy URL (including `?authcode=…`) as
 switches, and manual reloads use request-auth. In normal bridge mode any
 path or query in `CONCIERGE_URL` is ignored. Use only test credentials; a
 legacy URL code is reserved so the bridge won't repeat it from either pool.
+Before restarting, replace the legacy URL code with an unused one or turn off
+`CONCIERGE_LEGACY_URL_AUTH`.
 
 ### Open spec questions
 

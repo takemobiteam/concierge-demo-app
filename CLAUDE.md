@@ -17,7 +17,7 @@ flutter run --dart-define-from-file=.env.json        # run against the remote co
 flutter run --dart-define-from-file=.env.local.json  # run against the bundled local demo page (CONCIERGE_SOURCE=local)
 ```
 
-`flutter test` covers bridge dispatch, native auth, URL policy and the outbound queue. Two matching VS Code launch configs exist (`.vscode/launch.json`) — "Flutter (dev)" and "Flutter (dev, local concierge demo)" — for the same two `--dart-define-from-file` variants above.
+`flutter test` covers bridge dispatch, native auth, URL policy and the outbound queue. Two matching VS Code launch configs exist (`.vscode/launch.json`) — "Flutter (dev)" and "Flutter (dev, local concierge mock)" — for the same two `--dart-define-from-file` variants above.
 
 ## Architecture
 
