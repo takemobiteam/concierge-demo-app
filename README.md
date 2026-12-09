@@ -21,7 +21,8 @@ backend required.
    ```sh
    flutter devices
    ```
-4. Copy the example env files and fill in your own values:
+4. Copy the example env files and fill in your own values (each option is
+   explained under [Env options](#env-options)):
    ```sh
    cp .env.json.example .env.json
    cp .env.local.json.example .env.local.json
@@ -39,6 +40,30 @@ backend required.
    Matching VS Code launch configs (`Flutter (dev)` and
    `Flutter (dev, local concierge mock)`) are available in `.vscode/launch.json` if you'd rather
    launch from the debugger.
+
+### Env options
+
+JSON has no comments, so the options in `.env.json.example` and
+`.env.local.json.example` are explained here. Every option is optional; the
+default applies when it is left out.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `CONCIERGE_SOURCE` | `local` | Which page the Concierge tab loads. `local` loads the bundled `assets/concierge_demo.html` and uses only `DEMO_AUTH_CODE*` and `CONCIERGE_EXTERNAL_HOSTS`. `remote` loads `CONCIERGE_URL`. |
+| `CONCIERGE_URL` | `https://example.com` | The Mobi origin to load in `remote` mode, such as a staging host or an HTTPS tunnel to a local Mobi server. The app opens `/<locale>/request-auth` on it; any path or query is ignored unless `CONCIERGE_LEGACY_URL_AUTH` is on. |
+| `CONCIERGE_MOCK_AUTH_CODES` | `false` | For a Mobi server running `NEXT_PUBLIC_LOGIN_MODE=mock`. Answers every `AUTH_REQUEST` with the fixed mock user IDs below. Wins if both mock flags are on. |
+| `CONCIERGE_SYNTHETIC_AUTH_CODES` | `false` | For a local Mobi server using the backend mock login (Mode 3 in Mobi's env example). Sends a fresh made-up code each time; the Mobi server, not the code, decides who signs in. |
+| `DEMO_AUTH_CODE` | `usr-002` | Mock user ID sent for card 1. Used in `local` mode and with `CONCIERGE_MOCK_AUTH_CODES`; ignored otherwise. |
+| `DEMO_AUTH_CODE_CARD_2` | `usr-003` | Mock user ID sent after **More → Cards** switches to card 2. Same modes as `DEMO_AUTH_CODE`. |
+| `CONCIERGE_AUTH_CODES_CARD_1` | empty | Used only when both mock flags are off (hosted staging with a real code exchange). Comma-separated single-use test codes for card 1; each code is handed out once per run. Replace used codes before restarting. |
+| `CONCIERGE_AUTH_CODES_CARD_2` | empty | Same as above, for card 2. |
+| `CONCIERGE_EXTERNAL_HOSTS` | `example.com` | Comma-separated exact hosts that `OPEN_EXTERNAL_URL` may open in the in-app browser. Links to any other host are ignored. |
+| `CONCIERGE_LEGACY_URL_AUTH` | `false` | Temporary compatibility: load `CONCIERGE_URL` as given, including `?authcode=…`, for the first load only. See [Temporary legacy URL mode](#temporary-legacy-url-mode). |
+
+In short, for `remote` pick one way to get codes: `CONCIERGE_MOCK_AUTH_CODES`,
+`CONCIERGE_SYNTHETIC_AUTH_CODES`, or neither plus the two `CONCIERGE_AUTH_CODES_CARD_*`
+pools. [Local or staging Mobi](#local-or-staging-mobi) says which matches your
+Mobi server.
 
 ## Sign-in over MobiBridge
 

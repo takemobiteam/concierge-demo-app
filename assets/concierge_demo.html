@@ -197,7 +197,7 @@
         requested = false;
         clearTimeout(timer);
         spinner.hidden = error.hidden = true;
-        log.textContent = 'Signed in to demo chat.';
+        log.textContent = `Signed in to demo chat. {code: ${data.code}}`;
         chat.hidden = false;
         location.hash = 'chat';
         return;
