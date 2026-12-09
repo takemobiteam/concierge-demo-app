@@ -2,9 +2,8 @@
 
 A Flutter demo app showing how a native app shell can embed a web-based AI
 concierge in a WebView and exchange structured messages with it over a JS
-bridge (`MobiBridge`) — locale switching, opening suggestion chips or a
-pre-filled prompt, requesting an auth code, and letting the web content
-navigate the native app's tabs. `assets/concierge_demo.html` stands in for
+bridge (`MobiBridge`) — native sign-in, locale and connectivity changes,
+pre-filled prompts, and navigation between native screens. `assets/concierge_demo.html` stands in for
 a real concierge site so the whole flow works out of the box with no
 backend required.
 
@@ -33,20 +32,97 @@ backend required.
    flutter run --dart-define-from-file=.env.local.json
    ```
    Or against the remote concierge (`.env.json`) — set `CONCIERGE_URL` in that
-   file to a real remote concierge URL first:
+   file to the Mobi origin (e.g. `https://<staging-host>`) first:
    ```sh
    flutter run --dart-define-from-file=.env.json
    ```
-   Matching VS Code launch configs ("Flutter (dev)" and "Flutter (dev, local
-   concierge demo)") are available in `.vscode/launch.json` if you'd rather
+   Matching VS Code launch configs (`Flutter (dev)` and
+   `Flutter (dev, local concierge mock)`) are available in `.vscode/launch.json` if you'd rather
    launch from the debugger.
 
-## Connect to a locally-running [Virtual Concierge](https://github.com/takemobiteam/vercel-ai-demo)
+## Sign-in over MobiBridge
 
-### Android emulator
+Use an AeroBlue Mobi build with [vercel-ai-demo#441](https://github.com/takemobiteam/vercel-ai-demo/pull/441)
+and the [Visa ↔ Mobi bridge contract](https://github.com/takemobiteam/vercel-ai-demo/blob/505498c0d30479748be0f511cc68b6143b95be08/tests/contracts/bridge/mobi-bridge.md).
+The app loads `/<locale>/request-auth` on the configured Mobi origin. Mobi
+requests a code (`AUTH_REQUEST`), then exchanges the app's `AUTH_CODE` for a
+session. Without a reply in 10 seconds, Mobi shows a **Try again** screen. A late
+reply still works while that request-auth page remains open.
 
-The android emulator only exposes the localhost of its host machine as 10.0.2.2, thus auth cookies will not save because they are restricted to [secure contexts](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts). The following adb command allows you to connect directly to localhost:3000 instead of 10.0.2.2:3000.
+**More → Profile** signs the app out before notifying Mobi. While signed out,
+the app ignores `AUTH_REQUEST`; signing back in reloads request-auth. In the
+bundled demo, return to Concierge and wait ten seconds after sign-out to see
+the retry screen, or use **Simulate expired session** from chat to test reauth.
+**More → Cards** switches the active card and reloads request-auth.
+**More → Language** sends `CHANGE_LOCALE` without reloading the WebView.
+**Benefits** opens the Concierge and, if the native app is signed in, queues a
+prompt until chat is ready. Prompts selected while signed out are dropped;
+select the prompt again after signing back in. The app sends the current
+connectivity to each new chat document before queued chat messages, then
+sends changes. Connectivity means a network interface is available, not
+that the Mobi server is reachable. A failed or timed-out first check defaults
+to offline until the app receives a connectivity result.
 
-```
-adb reverse tcp:3000 tcp:3000
+Only messages from the trusted main frame reach the app. Android requires a
+WebView provider that supports frame-aware web messages; if the bridge is
+unavailable, update Android System WebView (or Chrome, depending on device).
+
+Set `CONCIERGE_EXTERNAL_HOSTS` to a comma-separated list of exact HTTP(S)
+hosts (default `example.com`). Matching links open in-app; all other URLs
+are ignored. The companion Mobi build must enable its external-link bridge
+flag to send these requests to the native app.
+
+### Local or staging Mobi
+
+Set `CONCIERGE_SOURCE=remote` and point `CONCIERGE_URL` at your staging
+origin or an HTTPS tunnel to a local Mobi server. Run Flutter with
+`--dart-define-from-file=.env.json`. HTTPS is recommended for Secure
+cookies. For an Android emulator with a local server on port 3000,
+`adb reverse tcp:3000 tcp:3000` lets you use `http://localhost:3000`
+instead of `10.0.2.2` if the target WebView retains cookies over localhost
+HTTP.
+
+Choose a code source matching the Mobi server:
+
+| Mobi configuration | Flutter configuration |
+| --- | --- |
+| Bundled stand-in or Mobi's self-contained mock login | The bundled page uses fixed mock IDs by default. For a server running `NEXT_PUBLIC_LOGIN_MODE=mock`, set `CONCIERGE_MOCK_AUTH_CODES=true`. Set `DEMO_AUTH_CODE` and `DEMO_AUTH_CODE_CARD_2` to IDs from Mobi's `server/auth/mock/users.json` (defaults: `usr-002` and `usr-003`). These are different mock users, not different cards on one account. |
+| Local AeroBlue Mobi with a server-side backend mock login (dev or staging backend) | Follow Mode 3 in [Mobi's env example](https://github.com/takemobiteam/vercel-ai-demo/blob/505498c0d30479748be0f511cc68b6143b95be08/.env.example): use embedded login, `NEXT_PUBLIC_VISA_MODE_AUTH=mock` and the test backend's `MOCK_LOGIN_KEY` **only in Mobi's local server config**. Set `CONCIERGE_SYNTHETIC_AUTH_CODES=true` in Flutter. The local Mobi server exchanges fresh codes for its configured mock cardholder. This tests retries and reloads, not card identity changes. Never include the key in Flutter or enable the backend mock on a hosted deployment. |
+| Hosted staging with a real code exchange | Leave both mock flags off. Set `CONCIERGE_AUTH_CODES_CARD_1` and `CONCIERGE_AUTH_CODES_CARD_2` to comma-separated single-use test codes issued for those cards. A code is consumed when the app hands it out, even if the exchange is interrupted. Duplicate values are never reused within a run, including across pools, reloads, retries and card switches. If a pool runs out, the host stays quiet. |
+
+**Before every app restart**, remove or replace any code the app already
+handed out, even if neither pool ran out. The app only tracks used codes in
+memory for the current run.
+
+Use at most one remote mock flag. The fixed-ID mode takes precedence if both
+are set. The demo does not issue Visa credentials; real deployments should
+inject an `AuthCodeSource` that obtains a fresh code for each request. Do not
+put production credentials in build-time configuration.
+
+### Temporary legacy URL mode
+
+For temporary compatibility only, set `CONCIERGE_LEGACY_URL_AUTH=true` and
+provide the full legacy URL (including `?authcode=…`) as
+`CONCIERGE_URL`. This affects only the initial load. Sign-back-in, card
+switches, and manual reloads use request-auth. In normal bridge mode any
+path or query in `CONCIERGE_URL` is ignored. Use only test credentials; a
+legacy URL code is reserved so the bridge won't repeat it from either pool.
+Before restarting, replace the legacy URL code with an unused one or turn off
+`CONCIERGE_LEGACY_URL_AUTH`.
+
+### Open spec questions
+
+- The contract distinguishes AeroBlue codes from MyVisa tokens but does not
+  settle token reuse for MyVisa. This app implements AeroBlue only.
+- The destination for a Visa support link on the sign-in error screen is
+  unspecified. The demo shows **Try again** and does not guess a support URL.
+- The contract does not specify when to retire the temporary URL mode or
+  which external hosts a production app should allow. Legacy mode is off by
+  default and the demo allowlist is configurable.
+
+## Checks
+
+```sh
+flutter analyze
+flutter test
 ```

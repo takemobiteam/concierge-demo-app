@@ -18,25 +18,45 @@ const List<LanguageOption> kLanguageOptions = [
 ];
 
 class MoreTab extends StatelessWidget {
-  final Future<void> Function() onClearCookies;
+  final Future<bool> Function() onClearCookies;
   final String currentLocale;
   final ValueChanged<String> onChangeLocale;
-  final Future<void> Function() onLogout;
+  final String? page;
+  final bool isSignedIn;
+  final int activeCard;
+  final ValueChanged<String> onOpenPage;
+  final VoidCallback onBack;
+  final VoidCallback onLogout;
+  final VoidCallback onSignIn;
+  final VoidCallback onSwitchCard;
 
   const MoreTab({
     super.key,
     required this.onClearCookies,
     required this.currentLocale,
     required this.onChangeLocale,
+    required this.page,
+    required this.isSignedIn,
+    required this.activeCard,
+    required this.onOpenPage,
+    required this.onBack,
     required this.onLogout,
+    required this.onSignIn,
+    required this.onSwitchCard,
   });
 
   Future<void> _clearWebViewData(BuildContext context) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await onClearCookies();
+      final reloaded = await onClearCookies();
       messenger.showSnackBar(
-        const SnackBar(content: Text('WebView cookies cleared & reloaded')),
+        SnackBar(
+          content: Text(
+            reloaded
+                ? 'WebView cookies cleared & reloaded'
+                : 'WebView cookies cleared, but the page was not reloaded',
+          ),
+        ),
       );
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Failed: $e')));
@@ -54,14 +74,56 @@ class MoreTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return ListView(
       padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: 8),
-          const Text('More', style: kScreenTitleStyle),
-          const SizedBox(height: 24),
+      children: [
+        const SizedBox(height: 8),
+        Text(switch (page) {
+          'profile' => 'Profile',
+          'cards' => 'Cards',
+          _ => 'More',
+        }, style: kScreenTitleStyle),
+        const SizedBox(height: 24),
+        if (page != null) ...[
+          MoreRow(
+            icon: Icons.arrow_back,
+            label: 'Back to More',
+            subtitle: '',
+            onTap: onBack,
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (page == 'profile')
+          MoreRow(
+            icon: isSignedIn ? Icons.logout_outlined : Icons.login_outlined,
+            label: isSignedIn ? 'Sign out' : 'Sign in',
+            subtitle: isSignedIn ? 'Signed in natively' : 'Signed out natively',
+            onTap: isSignedIn ? onLogout : onSignIn,
+          )
+        else if (page == 'cards')
+          MoreRow(
+            icon: Icons.credit_card,
+            label: 'Active card: Card ${activeCard + 1}',
+            subtitle: isSignedIn
+                ? 'Switch active card'
+                : 'Sign in to switch cards',
+            onTap: onSwitchCard,
+          )
+        else ...[
+          MoreRow(
+            icon: Icons.person_outline,
+            label: 'Profile',
+            subtitle: isSignedIn ? 'Signed in natively' : 'Signed out natively',
+            onTap: () => onOpenPage('profile'),
+          ),
+          const SizedBox(height: 10),
+          MoreRow(
+            icon: Icons.credit_card,
+            label: 'Cards',
+            subtitle: 'Active card: Card ${activeCard + 1}',
+            onTap: () => onOpenPage('cards'),
+          ),
+          const SizedBox(height: 10),
           MoreRow(
             icon: Icons.language,
             label: 'Language',
@@ -79,18 +141,11 @@ class MoreTab extends StatelessWidget {
           MoreRow(
             icon: Icons.cookie_outlined,
             label: 'Clear WebView cookies',
-            subtitle: 'Sign out of the concierge session',
+            subtitle: 'Reset the concierge session',
             onTap: () => _clearWebViewData(context),
           ),
-          const SizedBox(height: 10),
-          MoreRow(
-            icon: Icons.logout_outlined,
-            label: 'Log out',
-            subtitle: 'Log out',
-            onTap: onLogout,
-          ),
         ],
-      ),
+      ],
     );
   }
 }
